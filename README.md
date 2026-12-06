@@ -31,7 +31,7 @@ A script is added only when a rule has been broken twice, or a routine has repea
 | --- | --- |
 | `bin/pre-push-guard` | Git pre-push hook. Blocks a push whose commits (author or committer) are not an identity allowed for the remote, whose outgoing commits contain a secret (gitleaks, fail-closed), or that force-pushes or deletes `main`, `master` or the remote's default branch. |
 | `config/identities.conf` | Which commit identities may push to which remotes. Covers `sandbornm/*` and `momnt-dev/*` only. Edit it to add an address. |
-| `bin/doctor` | Read-only check that every skill in `skills.manifest` is symlinked into the three agent folders, the hook is installed and gitleaks is present. Exits 1 with a report. |
+| `bin/doctor` | Read-only check that every skill in `skills.manifest` is symlinked into the three agent folders, the hook git actually runs is this one (per `--repo`, or the global hooks path) and gitleaks is present. Exits 1 with a report. `--skills-only` skips the hook check on purpose. |
 | `skills.manifest` | The skills that must reach every agent. |
 | `tests/run.sh` | Builds throwaway repos and proves each rule. Needs `git` and `gitleaks`. |
 
@@ -45,7 +45,7 @@ Overrides exist for the rare deliberate case. Set them for one command only: `AG
 
 ### Install
 
-Nothing here installs itself. Run these once per machine, then run `bin/doctor`.
+Nothing here installs itself. Run these once per machine, then run `bin/doctor` with a `--repo` for each guarded repo.
 
 ```bash
 # 1. Sparse clone: only the folders you link are checked out (same pattern as pstack)
@@ -68,7 +68,7 @@ ln -s "$kit/bin/pre-push-guard" /path/to/repo/.git/hooks/pre-push
 
 Per-repo is the recommended install. It leaves repos that run their own hooks (husky, lefthook) alone: if `.git/hooks/pre-push` or a repo-level `core.hooksPath` already exists, do not overwrite it. A linked worktree shares its main repo's hooks, so hook the main repo once.
 
-To guard every repo on a machine instead, symlink the file into a hooks directory and set a global `core.hooksPath`. That replaces each repo's own `.git/hooks`, so check first that no repo depends on one. `bin/doctor` with no `--repo` checks the global path.
+To guard every repo on a machine instead, symlink the file into a hooks directory and set a global `core.hooksPath`. That replaces each repo's own `.git/hooks`, so check first that no repo depends on one. `bin/doctor` with no `--repo` checks the global path and fails if none is set; `--skills-only` is for machines that only want the skills.
 
 Skill links are named after the skill folder. If another source already links that name (pstack ships its own `unslop`), keep this repo's copy out of `skills.manifest`.
 

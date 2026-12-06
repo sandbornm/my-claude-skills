@@ -4,10 +4,13 @@
 #     ~/.codex/skills and ~/.grok/skills
 #   - bin/pre-push-guard is installed as the pre-push hook
 #   - gitleaks (which the hook needs) is on PATH
-# Usage: bin/doctor [--repo PATH]...
-#   Each --repo PATH checks that repository's hooks directory (per-repo install).
-#   Without --repo the global core.hooksPath is checked if one is set; if none is
-#   set the hook is not checked and the summary says so.
+# Usage: bin/doctor [--repo PATH]... | [--skills-only]
+#   Each --repo PATH checks the hooks directory git actually runs for that repository
+#   (core.hooksPath from any config scope wins over .git/hooks), so a per-repo symlink
+#   that git ignores is reported as missing.
+#   With no --repo the global core.hooksPath is checked if one is set; if none is set
+#   that is a failure, because nothing proves the guard runs. --skills-only skips the
+#   hook check on purpose and exits 0 with "hook not checked".
 # Exits 0 when everything is wired, 1 with a report otherwise. Changes nothing.
 
 set -euo pipefail
@@ -16,19 +19,24 @@ self=$(readlink -f "${BASH_SOURCE[0]}")
 root=$(dirname "$(dirname "$self")")
 manifest=$root/skills.manifest
 repos=()
+skills_only=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --repo)
       [[ $# -ge 2 ]] || {
-        printf 'usage: doctor [--repo PATH]...\n' >&2
+        printf 'usage: doctor [--repo PATH]... | [--skills-only]\n' >&2
         exit 2
       }
       repos+=("$2")
       shift 2
       ;;
+    --skills-only)
+      skills_only=1
+      shift
+      ;;
     *)
-      printf 'usage: doctor [--repo PATH]...\n' >&2
+      printf 'usage: doctor [--repo PATH]... | [--skills-only]\n' >&2
       exit 2
       ;;
   esac
@@ -108,7 +116,13 @@ check_hook() { # <hooks directory>
 }
 
 hook_checked=1
-if [[ ${#repos[@]} -gt 0 ]]; then
+if [[ $skills_only -eq 1 && ${#repos[@]} -gt 0 ]]; then
+  printf 'usage: --skills-only cannot be combined with --repo\n' >&2
+  exit 2
+elif [[ $skills_only -eq 1 ]]; then
+  hook_checked=0
+  printf 'skip  hook not checked (--skills-only)\n'
+elif [[ ${#repos[@]} -gt 0 ]]; then
   for repo in "${repos[@]}"; do
     if ! hooks=$(git -C "$repo" rev-parse --git-path hooks 2>/dev/null); then
       fail "$repo is not a git repository"
@@ -122,8 +136,7 @@ else
   if [[ -n $hooks ]]; then
     check_hook "$hooks"
   else
-    hook_checked=0
-    printf 'skip  hook not checked: no --repo given and no global core.hooksPath\n'
+    fail "hook not checked: pass --repo PATH for each guarded repo, set a global core.hooksPath, or use --skills-only"
   fi
 fi
 
