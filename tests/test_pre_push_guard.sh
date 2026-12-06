@@ -276,6 +276,31 @@ test_shipped_config_accepts_the_real_noreply_forms() {
   assert_eq 0 "$status" "momnt-dev repo ($out)"
 }
 
+test_shipped_config_allows_the_configured_default_emails_where_they_belong() {
+  guard_push git@github.com:sandbornm/x.git msxndev@gmail.com
+  assert_eq 0 "$status" "msxndev default on a personal repo ($out)"
+  guard_push git@github.com:momnt-dev/x.git msxndev@gmail.com
+  assert_eq 0 "$status" "msxndev default on a momnt-dev repo ($out)"
+  guard_push git@github.com:momnt-dev/x.git michael@momnt.dev
+  assert_eq 0 "$status" "momnt email on a momnt-dev repo ($out)"
+  guard_push git@github.com:sandbornm/x.git michael@momnt.dev
+  assert_eq 1 "$status" "momnt email on a personal repo ($out)"
+  local wrong
+  for wrong in michael@athenaaic.com michael.sandborn@vanderbilt.edu Msxndev@gmail.com.evil.invalid xmsxndev@gmail.com; do
+    guard_push git@github.com:sandbornm/x.git "$wrong"
+    assert_eq 1 "$status" "$wrong on a personal repo ($out)"
+    guard_push git@github.com:momnt-dev/x.git "$wrong"
+    assert_eq 1 "$status" "$wrong on a momnt-dev repo ($out)"
+  done
+}
+
+test_shipped_config_only_names_personal_and_momnt_dev_remotes() {
+  local bad
+  bad=$(grep -E '^remote[[:space:]]' "$ROOT/config/identities.conf" | grep -v -E '^remote[[:space:]]+github\.com/(sandbornm|momnt-dev)/\*[[:space:]]' || true)
+  assert_eq "" "$bad" "remote lines outside sandbornm/* and momnt-dev/*"
+  assert_not_contains "$(cat "$ROOT/config/identities.conf")" "athena" "config"
+}
+
 test_shipped_config_rejects_look_alike_logins() {
   guard_push git@github.com:sandbornm/x.git 123+notsandbornm@users.noreply.github.com
   assert_eq 1 "$status" "suffix look-alike ($out)"
