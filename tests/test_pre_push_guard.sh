@@ -272,8 +272,8 @@ test_shipped_config_accepts_the_real_noreply_forms() {
   assert_eq 0 "$status" "id+login form ($out)"
   guard_push git@github.com:sandbornm/x.git sandbornm@users.noreply.github.com
   assert_eq 0 "$status" "bare login form ($out)"
-  guard_push git@github.com:AthenaAIC/hotel_analysis.git 7+michael-athena@users.noreply.github.com
-  assert_eq 0 "$status" "athena identity on hotel_analysis ($out)"
+  guard_push https://github.com/momnt-dev/x.git 35283365+sandbornm@users.noreply.github.com
+  assert_eq 0 "$status" "momnt-dev repo ($out)"
 }
 
 test_shipped_config_rejects_look_alike_logins() {
@@ -287,16 +287,21 @@ test_shipped_config_rejects_look_alike_logins() {
   assert_eq 1 "$status" "junk between the id and +login ($out)"
   guard_push git@github.com:sandbornm/x.git +sandbornm@users.noreply.github.com
   assert_eq 1 "$status" "no GitHub id ($out)"
-  guard_push git@github.com:sandbornm/x.git 7+michael-athena@users.noreply.github.com
-  assert_eq 1 "$status" "athena identity on a personal repo ($out)"
+  guard_push git@github.com:sandbornm/x.git 7+someone-else@users.noreply.github.com
+  assert_eq 1 "$status" "another account's noreply address on a personal repo ($out)"
 }
 
-test_shipped_config_matches_hotel_analysis_exactly() {
-  guard_push git@github.com:AthenaAIC/hotel_analysis.git "$BAD"
-  assert_eq 1 "$status" "hotel_analysis ($out)"
-  guard_push git@github.com:AthenaAIC/hotel_analysis2.git "$BAD"
-  assert_eq 0 "$status" "a different repo is not covered ($out)"
-  assert_contains "$out" "no identity rule for remote github.com/AthenaAIC/hotel_analysis2" "warning"
+test_shipped_config_covers_only_personal_and_momnt_dev_repos() {
+  guard_push git@github.com:sandbornm/x.git "$BAD"
+  assert_eq 1 "$status" "personal repo ($out)"
+  guard_push git@github.com:momnt-dev/x.git "$BAD"
+  assert_eq 1 "$status" "momnt-dev repo ($out)"
+  guard_push git@github.com:sandbornm-other/x.git "$BAD"
+  assert_eq 0 "$status" "look-alike owner is not covered ($out)"
+  assert_contains "$out" "no identity rule for remote github.com/sandbornm-other/x" "warning"
+  guard_push git@github.com:SomeOtherOrg/x.git "$BAD"
+  assert_eq 0 "$status" "another org is not covered ($out)"
+  assert_contains "$out" "no identity rule for remote github.com/SomeOtherOrg/x" "warning"
 }
 
 test_last_config_rule_without_a_trailing_newline_still_applies() {
@@ -321,9 +326,6 @@ test_extra_slashes_and_git_suffix_still_match() {
     assert_eq 1 "$status" "exit status for $url ($out)"
     assert_contains "$out" "is not an allowed identity" "message for $url"
   done
-  guard_push git@github.com:AthenaAIC/hotel_analysis.GIT "$BAD"
-  assert_eq 1 "$status" "exact hotel_analysis line still matches .GIT ($out)"
-  assert_contains "$out" "is not an allowed identity" "message"
   assert_not_contains "$out" "no identity rule" "must not skip identity"
 }
 
