@@ -1,0 +1,7 @@
+# Skills that bin/doctor expects to find linked into ~/.claude/skills,
+# ~/.codex/skills and ~/.grok/skills. One path per line, relative to the
+# repo root, pointing at a folder that contains SKILL.md. The link name is the
+# folder's name, so it must not collide with a skill another source already
+# links (pstack ships its own `unslop`, which is why this repo's is not listed).
+# Add a line only when you have decided the skill should reach every agent.
+tufte-data-viz
