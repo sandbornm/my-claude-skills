@@ -26,8 +26,32 @@ conf=${AGENTKIT_IDENTITY_CONF:-$root/config/identities.conf}
 gitleaks_bin=${AGENTKIT_GITLEAKS_BIN:-gitleaks}
 
 remote_name=${1:-}
-remote_url=${2:-}
 problems=""
+
+# Reduce a push URL to host/owner/repo so config globs need not care how the remote is spelled:
+# https://user:tok@github.com/o/r.git, git@github.com:o/r, ssh://git@ssh.github.com:443/o/r
+# all become github.com/o/r. Credentials never survive, so the result is safe to print.
+normalize_url() {
+  local u=$1 host rest had_scheme=0
+  if [[ $u == *://* ]]; then
+    u=${u#*://}
+    had_scheme=1
+  fi
+  host=${u%%/*}
+  if [[ $host == *@* ]]; then u=${u#*@}; fi
+  if [[ $had_scheme -eq 1 ]]; then
+    host=${u%%/*}
+    rest=${u#"$host"}
+    u=${host%%:*}$rest
+  elif [[ ${u%%/*} == *:* ]]; then
+    u=${u/:/\/}
+  fi
+  u=${u%/}
+  u=${u%.git}
+  if [[ $u == ssh.github.com/* ]]; then u=github.com/${u#ssh.github.com/}; fi
+  printf '%s\n' "$u"
+}
+remote_url=$(normalize_url "${2:-}")
 
 add_problem() { problems="${problems}  - $1"$'\n'; }
 is_zero() { [[ $1 =~ ^0+$ ]]; }
@@ -36,7 +60,7 @@ warn() { printf 'pre-push-guard: warning: %s\n' "$1" >&2; }
 # Prints the identity names allowed for $remote_url; returns 1 if no remote line matches.
 allowed_names() {
   local kw glob rest
-  while read -r kw glob rest; do
+  while read -r kw glob rest || [[ -n $kw ]]; do
     [[ $kw == remote ]] || continue
     # shellcheck disable=SC2053 # the config value is a glob on purpose
     if [[ $remote_url == $glob ]]; then
@@ -50,7 +74,7 @@ allowed_names() {
 # True if $1 (an email) matches a glob of any identity named in $2.
 email_allowed() {
   local email=$1 names=$2 kw name globs g
-  while read -r kw name globs; do
+  while read -r kw name globs || [[ -n $kw ]]; do
     [[ $kw == identity ]] || continue
     case " $names " in *" $name "*) ;; *) continue ;; esac
     for g in $globs; do
@@ -62,6 +86,8 @@ email_allowed() {
 }
 
 # The revisions outgoing for one ref update, as arguments for git rev-list/log.
+# Commits already reachable from a remote-tracking ref (or the remote's current tip) count as
+# pushed, so keep tracking refs honest with `git fetch --prune`.
 outgoing_args() {
   local local_sha=$1 remote_sha=$2
   if ! is_zero "$remote_sha" && git cat-file -e "${remote_sha}^{commit}" 2>/dev/null; then
@@ -86,7 +112,8 @@ check_identity() { # <local_sha> <remote_sha>
     return
   fi
   if ! names=$(allowed_names); then
-    return # a remote nobody listed: identity is not ours to judge
+    warn "no identity rule for remote $remote_url (add one to $conf); commit identity not checked"
+    return
   fi
   args=()
   while IFS= read -r line; do args+=("$line"); done < <(outgoing_args "$1" "$2")

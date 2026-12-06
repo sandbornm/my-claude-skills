@@ -35,6 +35,12 @@ A script is added only when a rule has been broken twice, or a routine has repea
 | `skills.manifest` | The skills that must reach every agent. |
 | `tests/run.sh` | Builds throwaway repos and proves each rule. Needs `git` and `gitleaks`. |
 
+Known limits, by design:
+
+- "Outgoing" means not reachable from a remote-tracking ref or the remote's current tip. Run `git fetch --prune` now and then so a deleted remote branch does not leave a stale ref that hides its commits.
+- The default branch is protected through `refs/remotes/<remote>/HEAD`, which `git clone` sets. For a remote added by hand, run `git remote set-head <remote> --auto`. `main` and `master` are always protected.
+- A remote that matches no `remote` line in `config/identities.conf` skips the identity check and says so.
+
 Overrides exist for the rare deliberate case. Set them for one command only: `AGENTKIT_SKIP_IDENTITY=1`, `AGENTKIT_SKIP_GITLEAKS=1` (also the only way to push without gitleaks installed) and `AGENTKIT_ALLOW_PROTECTED_REWRITE=1`. The guard prints a warning when one is used. `git push --no-verify` skips every hook; CI and branch protection remain the backstop.
 
 ### Install

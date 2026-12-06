@@ -19,7 +19,7 @@ setup() {
   ln -s "$ROOT/bin/pre-push-guard" .git/hooks/pre-push
   cat >"$TMP/identities.conf" <<CONF
 identity sandbornm *sandbornm@users.noreply.github.com
-remote */remote.git sandbornm
+remote */remote sandbornm
 CONF
   export AGENTKIT_IDENTITY_CONF=$TMP/identities.conf
 }
@@ -72,16 +72,17 @@ test_wrong_identity_on_a_new_branch_is_blocked() {
 
 test_remote_with_no_config_line_skips_identity() {
   setup
-  printf 'identity sandbornm *sandbornm@users.noreply.github.com\nremote */elsewhere.git sandbornm\n' >"$TMP/identities.conf"
+  printf 'identity sandbornm *sandbornm@users.noreply.github.com\nremote */elsewhere sandbornm\n' >"$TMP/identities.conf"
   git config user.email "$BAD"
   commit a.txt
   capture git push origin main
   assert_eq 0 "$status" "exit status ($out)"
+  assert_contains "$out" "no identity rule for remote" "visible warning"
 }
 
 test_multiple_allowed_identities_are_accepted() {
   setup
-  printf 'identity sandbornm *sandbornm@users.noreply.github.com\nidentity other *+other@users.noreply.github.com\nremote */remote.git other sandbornm\n' >"$TMP/identities.conf"
+  printf 'identity sandbornm *sandbornm@users.noreply.github.com\nidentity other *+other@users.noreply.github.com\nremote */remote other sandbornm\n' >"$TMP/identities.conf"
   commit a.txt
   git -c user.email=9+other@users.noreply.github.com commit -q --allow-empty -m "second identity"
   capture git push origin main
@@ -230,6 +231,74 @@ test_protected_rewrite_override_is_explicit() {
   AGENTKIT_ALLOW_PROTECTED_REWRITE=1 capture git push --force origin main
   assert_eq 0 "$status" "exit status ($out)"
   assert_contains "$out" "allowing protected-branch rewrite" "warning"
+}
+
+# Drives the hook directly with a chosen push URL and the config shipped in this repo.
+# Usage: guard_push <url> <email-of-the-commit>; sets $out and $status.
+guard_push() {
+  cd "$TMP"
+  rm -rf "$TMP/work" "$TMP/remote.git"
+  setup
+  unset AGENTKIT_IDENTITY_CONF
+  export AGENTKIT_SKIP_GITLEAKS=1
+  git -c user.email="$2" commit -q --allow-empty -m probe
+  local sha
+  sha=$(git rev-parse HEAD)
+  # shellcheck disable=SC2016 # $1..$3 belong to the inner bash, on purpose
+  capture bash -c 'printf "refs/heads/probe %s refs/heads/probe 0000000000000000000000000000000000000000\n" "$1" | "$2/bin/pre-push-guard" origin "$3"' _ "$sha" "$ROOT" "$1"
+}
+
+test_shipped_config_guards_every_spelling_of_a_remote_url() {
+  local url
+  for url in \
+    https://github.com/sandbornm/x.git \
+    https://someuser:not-a-real-token@github.com/sandbornm/x \
+    git@github.com:sandbornm/x.git \
+    ssh://git@github.com/sandbornm/x.git \
+    ssh://git@ssh.github.com:443/sandbornm/x.git \
+    ssh://git@github.com:22/sandbornm/x.git \
+    https://GitHub.com/SandbornM/x.git/ \
+    https://github.com/momnt-dev/x.git; do
+    guard_push "$url" "$BAD"
+    assert_eq 1 "$status" "exit status for $url ($out)"
+    assert_contains "$out" "is not an allowed identity" "message for $url"
+    assert_not_contains "$out" "not-a-real-token" "output for $url"
+  done
+}
+
+test_shipped_config_accepts_the_real_noreply_forms() {
+  guard_push git@github.com:sandbornm/x.git 35283365+sandbornm@users.noreply.github.com
+  assert_eq 0 "$status" "id+login form ($out)"
+  guard_push git@github.com:sandbornm/x.git sandbornm@users.noreply.github.com
+  assert_eq 0 "$status" "bare login form ($out)"
+  guard_push git@github.com:AthenaAIC/hotel_analysis.git 7+michael-athena@users.noreply.github.com
+  assert_eq 0 "$status" "athena identity on hotel_analysis ($out)"
+}
+
+test_shipped_config_rejects_look_alike_logins() {
+  guard_push git@github.com:sandbornm/x.git 123+notsandbornm@users.noreply.github.com
+  assert_eq 1 "$status" "suffix look-alike ($out)"
+  guard_push git@github.com:sandbornm/x.git 123+sandbornm@users.noreply.github.com.evil.invalid
+  assert_eq 1 "$status" "domain look-alike ($out)"
+  guard_push git@github.com:sandbornm/x.git 7+michael-athena@users.noreply.github.com
+  assert_eq 1 "$status" "athena identity on a personal repo ($out)"
+}
+
+test_shipped_config_matches_hotel_analysis_exactly() {
+  guard_push git@github.com:AthenaAIC/hotel_analysis.git "$BAD"
+  assert_eq 1 "$status" "hotel_analysis ($out)"
+  guard_push git@github.com:AthenaAIC/hotel_analysis2.git "$BAD"
+  assert_eq 0 "$status" "a different repo is not covered ($out)"
+  assert_contains "$out" "no identity rule for remote github.com/AthenaAIC/hotel_analysis2" "warning"
+}
+
+test_last_config_rule_without_a_trailing_newline_still_applies() {
+  setup
+  printf 'identity sandbornm *sandbornm@users.noreply.github.com\nremote */remote sandbornm' >"$TMP/identities.conf"
+  git -c user.email="$BAD" commit -q --allow-empty -m "wrong author"
+  capture git push origin main
+  assert_eq 1 "$status" "exit status ($out)"
+  assert_contains "$out" "is not an allowed identity" "message"
 }
 
 run_tests
