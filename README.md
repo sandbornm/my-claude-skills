@@ -1,4 +1,4 @@
-# my-claude-skills
+# agent-kit
 
 Shared home for agent skills and deterministic guardrails, usable by Claude Code, Codex and Grok CLI. It also carries Claude Code plugins: static binary analysis (angr), dynamic binary instrumentation (Frida), network capture analysis (pcap), crash triage, and plain-language editing (unslop).
 
@@ -30,8 +30,8 @@ A script is added only when a rule has been broken twice, or a routine has repea
 | Piece | Does |
 | --- | --- |
 | `bin/pre-push-guard` | Git pre-push hook. Blocks a push whose commits (author or committer) are not an identity allowed for the remote, whose outgoing commits contain a secret (gitleaks, fail-closed), or that force-pushes or deletes `main`, `master` or the remote's default branch. |
-| `config/identities.conf` | Which commit identities may push to which remotes. Edit it to add an address. |
-| `bin/doctor` | Read-only check that every skill in `skills.manifest` is symlinked into the three agent folders, the hook is installed and gitleaks is present. Exits 1 with a report. |
+| `config/identities.conf` | Which commit identities may push to which remotes. Covers `sandbornm/*` and `momnt-dev/*` only. Edit it to add an address. |
+| `bin/doctor` | Read-only check that every skill in `skills.manifest` is symlinked into the three agent folders, the hook git actually runs is this one (per `--repo`, or the global hooks path) and gitleaks is present. Exits 1 with a report. `--skills-only` skips the hook check on purpose. |
 | `skills.manifest` | The skills that must reach every agent. |
 | `tests/run.sh` | Builds throwaway repos and proves each rule. Needs `git` and `gitleaks`. |
 
@@ -45,11 +45,11 @@ Overrides exist for the rare deliberate case. Set them for one command only: `AG
 
 ### Install
 
-Nothing here installs itself. Run these once per machine, then run `bin/doctor`.
+Nothing here installs itself. Run these once per machine, then run `bin/doctor` with a `--repo` for each guarded repo.
 
 ```bash
 # 1. Sparse clone: only the folders you link are checked out (same pattern as pstack)
-git clone --filter=blob:none --sparse https://github.com/sandbornm/my-claude-skills.git ~/.local/share/agent-kit
+git clone --filter=blob:none --sparse https://github.com/sandbornm/agent-kit.git ~/.local/share/agent-kit
 git -C ~/.local/share/agent-kit sparse-checkout set bin config tufte-data-viz
 
 # 2. Link each skill listed in skills.manifest into the three agents
@@ -59,16 +59,16 @@ for agent in claude codex grok; do
   ln -s "$kit/tufte-data-viz" ~/."$agent"/skills/tufte-data-viz
 done
 
-# 3. Install the hook for every repo on the machine...
-mkdir -p ~/.config/git/hooks
-ln -s "$kit/bin/pre-push-guard" ~/.config/git/hooks/pre-push
-git config --global core.hooksPath ~/.config/git/hooks
+# 3. Install the hook in each repo you want guarded (per repo; touches only .git/hooks)
+ln -s "$kit/bin/pre-push-guard" /path/to/repo/.git/hooks/pre-push
 
-# 4. ...and check it
-"$kit/bin/doctor"
+# 4. Check the skills and every guarded repo
+"$kit/bin/doctor" --repo /path/to/repo --repo /path/to/another
 ```
 
-A global `core.hooksPath` replaces each repo's own `.git/hooks`. To guard one repo instead, link the file into that repo's `.git/hooks/pre-push` and run `bin/doctor --repo <path>`.
+Per-repo is the recommended install. It leaves repos that run their own hooks (husky, lefthook) alone: if `.git/hooks/pre-push` or a repo-level `core.hooksPath` already exists, do not overwrite it. A linked worktree shares its main repo's hooks, so hook the main repo once.
+
+To guard every repo on a machine instead, symlink the file into a hooks directory and set a global `core.hooksPath`. That replaces each repo's own `.git/hooks`, so check first that no repo depends on one. `bin/doctor` with no `--repo` checks the global path and fails if none is set; `--skills-only` is for machines that only want the skills.
 
 Skill links are named after the skill folder. If another source already links that name (pstack ships its own `unslop`), keep this repo's copy out of `skills.manifest`.
 
@@ -86,7 +86,7 @@ CI runs the same two commands plus a gitleaks scan, with a read-only `GITHUB_TOK
 Add the marketplace once:
 
 ```bash
-claude plugin marketplace add sandbornm/my-claude-skills
+claude plugin marketplace add sandbornm/agent-kit
 ```
 
 Then install what you want:

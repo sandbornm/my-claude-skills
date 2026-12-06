@@ -90,12 +90,49 @@ test_two_skills_with_one_name_are_reported() {
   assert_contains "$out" "two skills named 'alpha'" "report"
 }
 
-test_no_global_hooks_path_is_reported() {
+test_no_repo_and_no_global_hooks_path_fails_instead_of_passing_quietly() {
   setup
   git config --global --unset core.hooksPath
   capture doctor
-  assert_eq 1 "$status" "exit status"
-  assert_contains "$out" "no global core.hooksPath is set" "report"
+  assert_eq 1 "$status" "exit status ($out)"
+  assert_contains "$out" "hook not checked: pass --repo PATH" "report"
+  assert_not_contains "$out" "All wired" "summary"
+}
+
+test_skills_only_skips_the_hook_check_on_purpose_and_says_so() {
+  setup
+  git config --global --unset core.hooksPath
+  capture doctor --skills-only
+  assert_eq 0 "$status" "exit status ($out)"
+  assert_contains "$out" "skip  hook not checked (--skills-only)" "report"
+  assert_contains "$out" "All wired (hook not checked)." "summary"
+  capture doctor --skills-only --repo "$TMP"
+  assert_eq 2 "$status" "exit status for the contradictory flags"
+}
+
+test_global_hooks_path_that_is_foreign_makes_a_per_repo_symlink_not_count() {
+  setup
+  git init -q "$TMP/proj"
+  ln -s "$FAKE/bin/pre-push-guard" "$TMP/proj/.git/hooks/pre-push"
+  mkdir "$TMP/other-hooks"
+  git config --global core.hooksPath "$TMP/other-hooks"
+  capture doctor --repo "$TMP/proj"
+  assert_eq 1 "$status" "git would run other-hooks, not .git/hooks ($out)"
+  assert_contains "$out" "no pre-push hook at $TMP/other-hooks/pre-push" "report names the directory git uses"
+  assert_not_contains "$out" "All wired" "summary"
+}
+
+test_repo_local_hooks_path_makes_a_per_repo_symlink_not_count() {
+  setup
+  git config --global --unset core.hooksPath
+  git init -q "$TMP/proj"
+  ln -s "$FAKE/bin/pre-push-guard" "$TMP/proj/.git/hooks/pre-push"
+  mkdir "$TMP/proj/.husky"
+  git -C "$TMP/proj" config core.hooksPath .husky
+  capture doctor --repo "$TMP/proj"
+  assert_eq 1 "$status" "husky-style hooksPath wins ($out)"
+  assert_contains "$out" "no pre-push hook at" "report"
+  assert_not_contains "$out" "All wired" "summary"
 }
 
 test_hook_missing_is_reported() {
@@ -126,6 +163,37 @@ test_repo_mode_checks_that_repos_hooks_directory() {
   ln -s "$FAKE/bin/pre-push-guard" "$TMP/proj/.git/hooks/pre-push"
   capture doctor --repo "$TMP/proj"
   assert_eq 0 "$status" "exit status with hook ($out)"
+  assert_contains "$out" "All wired." "summary"
+}
+
+test_several_repos_are_each_checked_and_the_unhooked_one_is_named() {
+  setup
+  git config --global --unset core.hooksPath
+  git init -q "$TMP/hooked"
+  git init -q "$TMP/bare-of-hooks"
+  ln -s "$FAKE/bin/pre-push-guard" "$TMP/hooked/.git/hooks/pre-push"
+  capture doctor --repo "$TMP/hooked" --repo "$TMP/bare-of-hooks"
+  assert_eq 1 "$status" "exit status"
+  assert_contains "$out" "ok    pre-push hook at $TMP/hooked/.git/hooks/pre-push" "hooked repo"
+  assert_contains "$out" "FAIL  no pre-push hook at $TMP/bare-of-hooks/.git/hooks/pre-push" "unhooked repo"
+}
+
+test_worktree_checks_the_shared_hooks_directory() {
+  setup
+  git config --global --unset core.hooksPath
+  git init -q "$TMP/main-repo"
+  git -C "$TMP/main-repo" -c user.name=T -c user.email=t@example.invalid commit -q --allow-empty -m init
+  git -C "$TMP/main-repo" worktree add -q "$TMP/wt" -b wt-branch
+  ln -s "$FAKE/bin/pre-push-guard" "$TMP/main-repo/.git/hooks/pre-push"
+  capture doctor --repo "$TMP/wt"
+  assert_eq 0 "$status" "exit status ($out)"
+}
+
+test_repo_option_without_a_path_is_a_usage_error() {
+  setup
+  capture doctor --repo
+  assert_eq 2 "$status" "exit status"
+  assert_contains "$out" "usage:" "message"
 }
 
 test_missing_gitleaks_is_reported() {
