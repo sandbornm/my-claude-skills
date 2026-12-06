@@ -308,6 +308,34 @@ test_last_config_rule_without_a_trailing_newline_still_applies() {
   assert_contains "$out" "is not an allowed identity" "message"
 }
 
+test_extra_slashes_and_git_suffix_still_match() {
+  # GitHub merges repeated slashes and treats a trailing .git as case-insensitive.
+  # Those spellings must not skip the identity check.
+  local url
+  for url in \
+    https://github.com//sandbornm/x.git \
+    https://github.com/sandbornm//x.git \
+    git@github.com:sandbornm/x.GIT \
+    https://github.com/sandbornm/x.Git/; do
+    guard_push "$url" "$BAD"
+    assert_eq 1 "$status" "exit status for $url ($out)"
+    assert_contains "$out" "is not an allowed identity" "message for $url"
+  done
+  guard_push git@github.com:AthenaAIC/hotel_analysis.GIT "$BAD"
+  assert_eq 1 "$status" "exact hotel_analysis line still matches .GIT ($out)"
+  assert_contains "$out" "is not an allowed identity" "message"
+  assert_not_contains "$out" "no identity rule" "must not skip identity"
+}
+
+test_password_containing_at_is_stripped_and_not_printed() {
+  guard_push 'https://user:p@ss@github.com/sandbornm/x.git' "$BAD"
+  assert_eq 1 "$status" "identity still enforced ($out)"
+  assert_contains "$out" "is not an allowed identity" "message"
+  assert_not_contains "$out" 'p@ss' "password not printed"
+  assert_not_contains "$out" 'ss@github' "password fragment not printed"
+  assert_not_contains "$out" 'user:' "userinfo not printed"
+}
+
 test_mixed_case_ssh_github_host_normalizes_to_github_com() {
   # A case-sensitive prefix strip would leave SSH.github.com in the path and skip the identity rule.
   guard_push ssh://git@SSH.github.com:443/sandbornm/x.git "$BAD"

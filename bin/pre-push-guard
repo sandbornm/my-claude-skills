@@ -32,13 +32,16 @@ problems=""
 # https://user:tok@github.com/o/r.git, git@github.com:o/r, ssh://git@ssh.github.com:443/o/r
 # all become github.com/o/r. Credentials never survive, so the result is safe to print.
 normalize_url() {
-  local u=$1 host path had_scheme=0
+  local u=$1 authority host path had_scheme=0
   if [[ $u == *://* ]]; then
     u=${u#*://}
     had_scheme=1
   fi
-  host=${u%%/*}
-  if [[ $host == *@* ]]; then u=${u#*@}; fi
+  # Userinfo ends at the last @ in the authority, so a password that contains @ is not kept.
+  authority=${u%%/*}
+  if [[ $authority == *@* ]]; then
+    u=${authority##*@}${u#"$authority"}
+  fi
   if [[ $had_scheme -eq 1 ]]; then
     host=${u%%/*}
     if [[ $u == */* ]]; then path=/${u#*/}; else path=; fi
@@ -55,9 +58,15 @@ normalize_url() {
   if [[ $host == ssh.github.com ]]; then
     host=github.com
   fi
+  # GitHub treats repeated slashes as one and a trailing .git as case-insensitive.
+  while [[ $path == *//* ]]; do
+    path=${path//\/\//\/}
+  done
   u=$host$path
   u=${u%/}
-  u=${u%.git}
+  if [[ $u == *.git ]]; then
+    u=${u:0:$((${#u} - 4))}
+  fi
   printf '%s\n' "$u"
 }
 remote_url=$(normalize_url "${2:-}")
@@ -155,11 +164,17 @@ check_protected() { # <remote_ref> <local_sha> <remote_sha>
 }
 
 scan_secrets() { # <local_sha> <remote_sha>
-  local args opts top line
+  local args opts top line commits
   args=()
   while IFS= read -r line; do args+=("$line"); done < <(outgoing_args "$1" "$2")
-  # Nothing outgoing means nothing to scan.
-  [[ -n $(git rev-list "${args[@]}" 2>/dev/null | head -n 1) ]] || return 0
+  # Nothing outgoing means nothing to scan. Use git's own -n, not `head`:
+  # `rev-list | head` exits 141 under pipefail once a second commit is written,
+  # and bash 3.2 (the macOS system bash) would abort the hook on that.
+  if ! commits=$(git rev-list -n 1 "${args[@]}" 2>/dev/null); then
+    add_problem "could not list outgoing commits for ${3}"
+    return
+  fi
+  [[ -n $commits ]] || return 0
   opts="${args[*]}"
   top=$(git rev-parse --show-toplevel)
   if ! (cd "$top" && "$gitleaks_bin" git --no-banner --log-level warn --verbose --redact --exit-code 1 --log-opts="$opts" . </dev/null) >&2; then
