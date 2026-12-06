@@ -18,7 +18,7 @@
 
 set -euo pipefail
 set -f # globs in the config are patterns to match, never paths to expand
-shopt -s nocasematch
+shopt -s nocasematch extglob
 
 self=$(readlink -f "${BASH_SOURCE[0]}")
 root=$(dirname "$(dirname "$self")")
@@ -32,7 +32,7 @@ problems=""
 # https://user:tok@github.com/o/r.git, git@github.com:o/r, ssh://git@ssh.github.com:443/o/r
 # all become github.com/o/r. Credentials never survive, so the result is safe to print.
 normalize_url() {
-  local u=$1 host rest had_scheme=0
+  local u=$1 host path had_scheme=0
   if [[ $u == *://* ]]; then
     u=${u#*://}
     had_scheme=1
@@ -41,14 +41,23 @@ normalize_url() {
   if [[ $host == *@* ]]; then u=${u#*@}; fi
   if [[ $had_scheme -eq 1 ]]; then
     host=${u%%/*}
-    rest=${u#"$host"}
-    u=${host%%:*}$rest
+    if [[ $u == */* ]]; then path=/${u#*/}; else path=; fi
+    host=${host%%:*}
   elif [[ ${u%%/*} == *:* ]]; then
-    u=${u/:/\/}
+    host=${u%%:*}
+    path=/${u#*:}
+  else
+    host=${u%%/*}
+    if [[ $u == */* ]]; then path=/${u#*/}; else path=; fi
   fi
+  # Lowercase the host only, so SSH.github.com becomes ssh.github.com before the rewrite.
+  host=$(printf '%s' "$host" | tr '[:upper:]' '[:lower:]')
+  if [[ $host == ssh.github.com ]]; then
+    host=github.com
+  fi
+  u=$host$path
   u=${u%/}
   u=${u%.git}
-  if [[ $u == ssh.github.com/* ]]; then u=github.com/${u#ssh.github.com/}; fi
   printf '%s\n' "$u"
 }
 remote_url=$(normalize_url "${2:-}")

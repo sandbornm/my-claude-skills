@@ -256,6 +256,7 @@ test_shipped_config_guards_every_spelling_of_a_remote_url() {
     git@github.com:sandbornm/x.git \
     ssh://git@github.com/sandbornm/x.git \
     ssh://git@ssh.github.com:443/sandbornm/x.git \
+    ssh://git@SSH.github.com:443/sandbornm/x.git \
     ssh://git@github.com:22/sandbornm/x.git \
     https://GitHub.com/SandbornM/x.git/ \
     https://github.com/momnt-dev/x.git; do
@@ -280,6 +281,12 @@ test_shipped_config_rejects_look_alike_logins() {
   assert_eq 1 "$status" "suffix look-alike ($out)"
   guard_push git@github.com:sandbornm/x.git 123+sandbornm@users.noreply.github.com.evil.invalid
   assert_eq 1 "$status" "domain look-alike ($out)"
+  guard_push git@github.com:sandbornm/x.git 9ab+sandbornm@users.noreply.github.com
+  assert_eq 1 "$status" "letters in the GitHub id ($out)"
+  guard_push git@github.com:sandbornm/x.git 1+x+sandbornm@users.noreply.github.com
+  assert_eq 1 "$status" "junk between the id and +login ($out)"
+  guard_push git@github.com:sandbornm/x.git +sandbornm@users.noreply.github.com
+  assert_eq 1 "$status" "no GitHub id ($out)"
   guard_push git@github.com:sandbornm/x.git 7+michael-athena@users.noreply.github.com
   assert_eq 1 "$status" "athena identity on a personal repo ($out)"
 }
@@ -299,6 +306,26 @@ test_last_config_rule_without_a_trailing_newline_still_applies() {
   capture git push origin main
   assert_eq 1 "$status" "exit status ($out)"
   assert_contains "$out" "is not an allowed identity" "message"
+}
+
+test_mixed_case_ssh_github_host_normalizes_to_github_com() {
+  # A case-sensitive prefix strip would leave SSH.github.com in the path and skip the identity rule.
+  guard_push ssh://git@SSH.github.com:443/sandbornm/x.git "$BAD"
+  assert_eq 1 "$status" "identity still enforced ($out)"
+  assert_contains "$out" "is not an allowed identity" "message"
+  assert_not_contains "$out" "SSH.github.com" "original host is not printed"
+  guard_push ssh://git@SSH.github.com:443/OtherOrg/x.git "$BAD"
+  assert_eq 0 "$status" "unmapped remote skips identity ($out)"
+  assert_contains "$out" "no identity rule for remote github.com/OtherOrg/x" "normalized host in the warning"
+}
+
+test_last_identity_rule_without_a_trailing_newline_still_applies() {
+  setup
+  # identity is last and has no newline; a matching address must still be accepted.
+  printf 'remote */remote sandbornm\nidentity sandbornm *sandbornm@users.noreply.github.com' >"$TMP/identities.conf"
+  commit a.txt
+  capture git push origin main
+  assert_eq 0 "$status" "exit status ($out)"
 }
 
 run_tests
