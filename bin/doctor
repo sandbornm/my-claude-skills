@@ -1,0 +1,124 @@
+#!/usr/bin/env bash
+# doctor: read-only check that this repo is wired into the three agents.
+#   - every skill in skills.manifest is symlinked into ~/.claude/skills,
+#     ~/.codex/skills and ~/.grok/skills
+#   - bin/pre-push-guard is installed as the pre-push hook
+#   - gitleaks (which the hook needs) is on PATH
+# Usage: bin/doctor [--repo PATH]
+#   Without --repo the hook is looked up in the global core.hooksPath;
+#   with --repo it is looked up in that repository's hooks directory.
+# Exits 0 when everything is wired, 1 with a report otherwise. Changes nothing.
+
+set -euo pipefail
+
+self=$(readlink -f "${BASH_SOURCE[0]}")
+root=$(dirname "$(dirname "$self")")
+manifest=$root/skills.manifest
+repo=""
+
+case "${1:-}" in
+  "") ;;
+  --repo)
+    repo=${2:?--repo needs a path}
+    ;;
+  *)
+    printf 'usage: doctor [--repo PATH]\n' >&2
+    exit 2
+    ;;
+esac
+
+failures=0
+ok() { printf 'ok    %s\n' "$1"; }
+fail() {
+  printf 'FAIL  %s\n' "$1"
+  failures=$((failures + 1))
+}
+tilde() { # show $HOME as ~ in reports
+  local t='~'
+  case $1 in "$HOME"/*) printf '%s/%s' "$t" "${1#"$HOME"/}" ;; *) printf '%s' "$1" ;; esac
+}
+
+seen=""
+skills=()
+if [[ ! -r $manifest ]]; then
+  fail "skills.manifest not found"
+else
+  while IFS= read -r line || [[ -n $line ]]; do
+    line=${line%%#*}
+    line=${line//[[:space:]]/}
+    [[ -n $line ]] || continue
+    if [[ ! -f $root/$line/SKILL.md ]]; then
+      fail "manifest entry '$line' has no SKILL.md"
+      continue
+    fi
+    name=$(basename "$line")
+    case " $seen " in
+      *" $name "*)
+        fail "manifest has two skills named '$name'"
+        continue
+        ;;
+    esac
+    seen="$seen $name"
+    skills+=("$line")
+  done <"$manifest"
+fi
+
+for agent in claude codex grok; do
+  dir=$HOME/.$agent/skills
+  if [[ ! -d $dir ]]; then
+    fail "$(tilde "$dir") does not exist"
+    continue
+  fi
+  for rel in ${skills[@]+"${skills[@]}"}; do
+    name=$(basename "$rel")
+    link=$dir/$name
+    want=$root/$rel
+    if [[ ! -L $link ]]; then
+      if [[ -e $link ]]; then
+        fail "$(tilde "$link") exists but is not a symlink"
+      else
+        fail "$(tilde "$link") is missing"
+      fi
+    elif [[ $(readlink -f "$link") != "$(readlink -f "$want")" ]]; then
+      fail "$(tilde "$link") points at $(tilde "$(readlink -f "$link" || true)"), not this repo's $rel"
+    else
+      ok "$agent skill $name"
+    fi
+  done
+done
+
+if [[ -n $repo ]]; then
+  if ! hooks=$(git -C "$repo" rev-parse --git-path hooks 2>/dev/null); then
+    fail "$repo is not a git repository"
+    hooks=""
+  else
+    case $hooks in /*) ;; *) hooks=$repo/$hooks ;; esac
+  fi
+else
+  hooks=$(git config --global --type=path --get core.hooksPath 2>/dev/null || true)
+  [[ -n $hooks ]] || fail "no global core.hooksPath is set"
+fi
+if [[ -n $hooks ]]; then
+  hook=$hooks/pre-push
+  if [[ ! -e $hook && ! -L $hook ]]; then
+    fail "no pre-push hook at $(tilde "$hook")"
+  elif [[ $(readlink -f "$hook") != "$(readlink -f "$root/bin/pre-push-guard")" ]]; then
+    fail "$(tilde "$hook") is not this repo's bin/pre-push-guard"
+  elif [[ ! -x $hook ]]; then
+    fail "$(tilde "$hook") is not executable"
+  else
+    ok "pre-push hook at $(tilde "$hook")"
+  fi
+fi
+
+if command -v "${AGENTKIT_GITLEAKS_BIN:-gitleaks}" >/dev/null 2>&1; then
+  ok "gitleaks on PATH"
+else
+  fail "gitleaks is not on PATH (the hook refuses to push without it)"
+fi
+
+if [[ $failures -gt 0 ]]; then
+  printf '\n%d problem(s). Fix steps are in the README install section.\n' "$failures"
+  exit 1
+fi
+printf '\nAll wired.\n'

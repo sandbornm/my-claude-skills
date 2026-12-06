@@ -1,0 +1,156 @@
+#!/usr/bin/env bash
+# pre-push-guard: a git pre-push hook that enforces three rules on every push.
+#   1. Commit identity: author and committer of each outgoing commit must be an
+#      identity allowed for the remote (config/identities.conf).
+#   2. Secrets: gitleaks scans the outgoing commits only. Fail-closed.
+#   3. Protected branches: no force-push and no deletion of main, master or the
+#      remote's default branch.
+#
+# Install by symlinking this file as `pre-push` into a hooks directory (see README).
+#
+# Overrides (set for one command, never in a shell profile):
+#   AGENTKIT_SKIP_IDENTITY=1          skip rule 1
+#   AGENTKIT_SKIP_GITLEAKS=1          skip rule 2 (also the only way to push without gitleaks installed)
+#   AGENTKIT_ALLOW_PROTECTED_REWRITE=1  skip rule 3
+#   AGENTKIT_IDENTITY_CONF=<file>     use another identities file
+#   AGENTKIT_GITLEAKS_BIN=<command>   use another gitleaks binary (default: gitleaks)
+# Written for bash 3.2+ (the macOS system bash); needs `readlink -f` (macOS 12.3+).
+
+set -euo pipefail
+set -f # globs in the config are patterns to match, never paths to expand
+shopt -s nocasematch
+
+self=$(readlink -f "${BASH_SOURCE[0]}")
+root=$(dirname "$(dirname "$self")")
+conf=${AGENTKIT_IDENTITY_CONF:-$root/config/identities.conf}
+gitleaks_bin=${AGENTKIT_GITLEAKS_BIN:-gitleaks}
+
+remote_name=${1:-}
+remote_url=${2:-}
+problems=""
+
+add_problem() { problems="${problems}  - $1"$'\n'; }
+is_zero() { [[ $1 =~ ^0+$ ]]; }
+warn() { printf 'pre-push-guard: warning: %s\n' "$1" >&2; }
+
+# Prints the identity names allowed for $remote_url; returns 1 if no remote line matches.
+allowed_names() {
+  local kw glob rest
+  while read -r kw glob rest; do
+    [[ $kw == remote ]] || continue
+    # shellcheck disable=SC2053 # the config value is a glob on purpose
+    if [[ $remote_url == $glob ]]; then
+      printf '%s\n' "$rest"
+      return 0
+    fi
+  done <"$conf"
+  return 1
+}
+
+# True if $1 (an email) matches a glob of any identity named in $2.
+email_allowed() {
+  local email=$1 names=$2 kw name globs g
+  while read -r kw name globs; do
+    [[ $kw == identity ]] || continue
+    case " $names " in *" $name "*) ;; *) continue ;; esac
+    for g in $globs; do
+      # shellcheck disable=SC2053 # the config value is a glob on purpose
+      [[ $email == $g ]] && return 0
+    done
+  done <"$conf"
+  return 1
+}
+
+# The revisions outgoing for one ref update, as arguments for git rev-list/log.
+outgoing_args() {
+  local local_sha=$1 remote_sha=$2
+  if ! is_zero "$remote_sha" && git cat-file -e "${remote_sha}^{commit}" 2>/dev/null; then
+    printf '%s\n' "$local_sha" --not "$remote_sha" "--remotes=$remote_name"
+  else
+    printf '%s\n' "$local_sha" --not "--remotes=$remote_name"
+  fi
+}
+
+default_branches() {
+  printf '%s\n' refs/heads/main refs/heads/master
+  local head
+  if head=$(git symbolic-ref -q "refs/remotes/$remote_name/HEAD" 2>/dev/null); then
+    printf 'refs/heads/%s\n' "${head#refs/remotes/"$remote_name"/}"
+  fi
+}
+
+check_identity() { # <local_sha> <remote_sha>
+  local names line sha ae ce args
+  if [[ ! -r $conf ]]; then
+    add_problem "identity config not readable: $conf"
+    return
+  fi
+  if ! names=$(allowed_names); then
+    return # a remote nobody listed: identity is not ours to judge
+  fi
+  args=()
+  while IFS= read -r line; do args+=("$line"); done < <(outgoing_args "$1" "$2")
+  while IFS=$'\t' read -r sha ae ce; do
+    [[ -n $sha ]] || continue
+    if ! email_allowed "$ae" "$names"; then
+      add_problem "commit $sha: author <$ae> is not an allowed identity here (allowed: $names)"
+    fi
+    if ! email_allowed "$ce" "$names"; then
+      add_problem "commit $sha: committer <$ce> is not an allowed identity here (allowed: $names)"
+    fi
+  done < <(git log --format='%h%x09%ae%x09%ce' "${args[@]}")
+}
+
+check_protected() { # <remote_ref> <local_sha> <remote_sha>
+  local ref=$1 local_sha=$2 remote_sha=$3 protected=0 b
+  while IFS= read -r b; do
+    [[ $ref == "$b" ]] && protected=1
+  done < <(default_branches)
+  [[ $protected -eq 1 ]] || return 0
+  if is_zero "$local_sha"; then
+    add_problem "deleting $ref is blocked"
+  elif ! is_zero "$remote_sha"; then
+    if ! git cat-file -e "${remote_sha}^{commit}" 2>/dev/null; then
+      add_problem "cannot prove $ref moves forward: remote tip ${remote_sha:0:8} is not in this clone (fetch first)"
+    elif ! git merge-base --is-ancestor "$remote_sha" "$local_sha"; then
+      add_problem "force-push to $ref is blocked (it would drop remote commits)"
+    fi
+  fi
+}
+
+scan_secrets() { # <local_sha> <remote_sha>
+  local args opts top line
+  args=()
+  while IFS= read -r line; do args+=("$line"); done < <(outgoing_args "$1" "$2")
+  # Nothing outgoing means nothing to scan.
+  [[ -n $(git rev-list "${args[@]}" 2>/dev/null | head -n 1) ]] || return 0
+  opts="${args[*]}"
+  top=$(git rev-parse --show-toplevel)
+  if ! (cd "$top" && "$gitleaks_bin" git --no-banner --log-level warn --verbose --redact --exit-code 1 --log-opts="$opts" . </dev/null) >&2; then
+    add_problem "gitleaks found a possible secret (or failed to run) in the commits being pushed to ${3}"
+  fi
+}
+
+gitleaks_ready=1
+if [[ ${AGENTKIT_SKIP_GITLEAKS:-} == 1 ]]; then
+  warn "AGENTKIT_SKIP_GITLEAKS=1: not scanning for secrets"
+  gitleaks_ready=0
+elif ! command -v "$gitleaks_bin" >/dev/null 2>&1; then
+  add_problem "gitleaks is not installed; install it, or set AGENTKIT_SKIP_GITLEAKS=1 for this push"
+  gitleaks_ready=0
+fi
+[[ ${AGENTKIT_SKIP_IDENTITY:-} == 1 ]] && warn "AGENTKIT_SKIP_IDENTITY=1: not checking commit identity"
+[[ ${AGENTKIT_ALLOW_PROTECTED_REWRITE:-} == 1 ]] && warn "AGENTKIT_ALLOW_PROTECTED_REWRITE=1: allowing protected-branch rewrite"
+
+while read -r local_ref local_sha remote_ref remote_sha; do
+  [[ -n ${local_ref:-} ]] || continue
+  [[ ${AGENTKIT_ALLOW_PROTECTED_REWRITE:-} == 1 ]] || check_protected "$remote_ref" "$local_sha" "$remote_sha"
+  is_zero "$local_sha" && continue # a deletion carries no commits
+  [[ ${AGENTKIT_SKIP_IDENTITY:-} == 1 ]] || check_identity "$local_sha" "$remote_sha"
+  [[ $gitleaks_ready -eq 1 ]] && scan_secrets "$local_sha" "$remote_sha" "$remote_ref"
+done
+
+if [[ -n $problems ]]; then
+  printf 'pre-push-guard: push to %s blocked:\n%s' "${remote_url:-$remote_name}" "$problems" >&2
+  exit 1
+fi

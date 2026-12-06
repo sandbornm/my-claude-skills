@@ -1,8 +1,81 @@
 # my-claude-skills
 
-Claude Code skills: static binary analysis (angr), dynamic binary instrumentation (Frida), network capture analysis (pcap), crash triage, and plain-language editing (unslop).
+Shared home for agent skills and deterministic guardrails, usable by Claude Code, Codex and Grok CLI. It also carries Claude Code plugins: static binary analysis (angr), dynamic binary instrumentation (Frida), network capture analysis (pcap), crash triage, and plain-language editing (unslop).
 
-## Install
+## Agent kit
+
+Skills are plain folders with a `SKILL.md`, so one checkout can feed Claude Code, Codex and Grok CLI. Rules that must always hold live in scripts, not in prompts.
+
+```mermaid
+flowchart LR
+  repo["this repo<br/>skills + bin/ + config/"]
+  repo -- "symlink per skill<br/>(skills.manifest)" --> claude["~/.claude/skills"]
+  repo -- symlink --> codex["~/.codex/skills"]
+  repo -- symlink --> grok["~/.grok/skills"]
+  repo -- "symlink as pre-push" --> hook["git pre-push hook"]
+  hook --> push{"git push"}
+  push -- "identity, secrets,<br/>protected branch" --> remote[("remote")]
+  doctor["bin/doctor"] -. "read-only check" .-> claude
+  doctor -.-> codex
+  doctor -.-> grok
+  doctor -.-> hook
+```
+
+### What belongs here
+
+A script is added only when a rule has been broken twice, or a routine has repeated the same manual steps three times. Every script ships wired to a hook, a CI job or a routine from day one, and with tests. A script nothing calls gets deleted.
+
+### What is here
+
+| Piece | Does |
+| --- | --- |
+| `bin/pre-push-guard` | Git pre-push hook. Blocks a push whose commits (author or committer) are not an identity allowed for the remote, whose outgoing commits contain a secret (gitleaks, fail-closed), or that force-pushes or deletes `main`, `master` or the remote's default branch. |
+| `config/identities.conf` | Which commit identities may push to which remotes. Edit it to add an address. |
+| `bin/doctor` | Read-only check that every skill in `skills.manifest` is symlinked into the three agent folders, the hook is installed and gitleaks is present. Exits 1 with a report. |
+| `skills.manifest` | The skills that must reach every agent. |
+| `tests/run.sh` | Builds throwaway repos and proves each rule. Needs `git` and `gitleaks`. |
+
+Overrides exist for the rare deliberate case. Set them for one command only: `AGENTKIT_SKIP_IDENTITY=1`, `AGENTKIT_SKIP_GITLEAKS=1` (also the only way to push without gitleaks installed) and `AGENTKIT_ALLOW_PROTECTED_REWRITE=1`. The guard prints a warning when one is used. `git push --no-verify` skips every hook; CI and branch protection remain the backstop.
+
+### Install
+
+Nothing here installs itself. Run these once per machine, then run `bin/doctor`.
+
+```bash
+# 1. Sparse clone: only the folders you link are checked out (same pattern as pstack)
+git clone --filter=blob:none --sparse https://github.com/sandbornm/my-claude-skills.git ~/.local/share/agent-kit
+git -C ~/.local/share/agent-kit sparse-checkout set bin config tufte-data-viz
+
+# 2. Link each skill listed in skills.manifest into the three agents
+kit=~/.local/share/agent-kit
+for agent in claude codex grok; do
+  mkdir -p ~/."$agent"/skills
+  ln -s "$kit/tufte-data-viz" ~/."$agent"/skills/tufte-data-viz
+done
+
+# 3. Install the hook for every repo on the machine...
+mkdir -p ~/.config/git/hooks
+ln -s "$kit/bin/pre-push-guard" ~/.config/git/hooks/pre-push
+git config --global core.hooksPath ~/.config/git/hooks
+
+# 4. ...and check it
+"$kit/bin/doctor"
+```
+
+A global `core.hooksPath` replaces each repo's own `.git/hooks`. To guard one repo instead, link the file into that repo's `.git/hooks/pre-push` and run `bin/doctor --repo <path>`.
+
+Skill links are named after the skill folder. If another source already links that name (pstack ships its own `unslop`), keep this repo's copy out of `skills.manifest`.
+
+### Develop
+
+```bash
+shellcheck -x bin/* tests/*.sh
+tests/run.sh
+```
+
+CI runs the same two commands plus a gitleaks scan, with a read-only `GITHUB_TOKEN`.
+
+## Install the Claude Code plugins
 
 Add the marketplace once:
 
